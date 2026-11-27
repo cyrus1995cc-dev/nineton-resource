@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api, SESSION_EXPIRED_EVENT } from './api';
 import { ApiError } from './apiClient';
-import type { Asset, AuthUser, ImportResponse, ManagedUser, Stats } from './types';
+import type { Asset, AuthUser, ImportResponse, ManagedUser, ScannedClaimAsset, Stats } from './types';
 import SidebarNav from './components/SidebarNav.vue';
 import AppIcon from './components/AppIcon.vue';
 import MetricCard from './components/MetricCard.vue';
@@ -28,11 +28,14 @@ import { roleLabels } from './directory';
 
 const activeView = ref('dashboard');
 const requisitionOpen=ref(false);
-async function requisitionSubmitted(id:number){requisitionOpen.value=false;flowId.value=id;flowDraft.value=null;activeView.value='events';showToast('领用申请已提交');await refresh()}
+const requisitionAsset = ref<ScannedClaimAsset | null>(null);
+function openRequisition(asset: ScannedClaimAsset | null = null) { requisitionAsset.value = asset; requisitionOpen.value = true; }
+function closeRequisition() { requisitionOpen.value = false; requisitionAsset.value = null; }
+async function requisitionSubmitted(id:number){closeRequisition();clearScan();flowId.value=id;flowDraft.value=null;activeView.value='events';showToast('领用申请已提交');await refresh()}
 const labelCodes = ref<string[]>([]);
 function printLabels(codes: string[]) { if (!canWrite.value) return; labelCodes.value = [...codes]; selected.value = null; }
 function labelSettings() { labelCodes.value = []; navigate('labels'); }
-async function openInitialTarget() { if (flowId.value) { activeView.value = 'events'; return; } const code = assetLabelCode(window.location.pathname); if (!code || currentUser.value?.role === 'guest') return; activeView.value = 'scan'; try { selected.value = await api.getAsset(code); } catch (e) { error.value = e instanceof Error ? e.message : '资产不存在或无权查看'; } }
+async function openInitialTarget() { if (flowId.value) { activeView.value = 'events'; return; } const code = assetLabelCode(window.location.pathname); if (!code || currentUser.value?.role === 'guest') return; activeView.value = 'scan'; await lookupAsset({assetCode: code}); }
 const assetFormOpen = ref(false);
 const editingAsset = ref<Asset | null>(null);
 function newAsset() { if (!canWrite.value) return; editingAsset.value = null; assetFormOpen.value = true; }
@@ -54,6 +57,8 @@ const importDialog = ref<HTMLDialogElement | null>(null);
 const importBusy = ref(false);
 const scanBusy = ref(false);
 const scanError = ref('');
+const scannedClaim = ref<ScannedClaimAsset | null>(null);
+let scanSequence = 0;
 const toast = ref('');
 const currentUser = ref<AuthUser | null>(null);
 const autoDingTalkLogin = ref(true);
@@ -100,7 +105,7 @@ async function bootstrapAuth() {
 }
 async function onLoggedIn(user: AuthUser) { currentUser.value = user; await refresh(); await openInitialTarget(); }
 function resetSession() {
-  currentUser.value = null; requisitionOpen.value=false; selected.value = null; flowDraft.value = null; labelCodes.value = [];
+  currentUser.value = null; closeRequisition(); clearScan(); selected.value = null; flowDraft.value = null; labelCodes.value = [];
   flowId.value = Number(new URLSearchParams(window.location.search).get('flow')) || null;
   stats.value = { total: 0, status: {}, categories: [], locations: [], companies: [], amounts: { taxed: 0, untaxed: 0, tax: 0 } };
   activeView.value = 'dashboard'; assetsRevision.value = 0;
@@ -123,12 +128,24 @@ async function createUser(payload: { username: string; password: string; display
 }
 function showToast(message: string) { if (toastTimer) clearTimeout(toastTimer); toast.value = message; toastTimer = setTimeout(() => { toast.value = ''; }, 3200); }
 async function selectAsset(asset: Asset) { try { selected.value = await api.getAsset(asset.asset_code); } catch (err) { error.value = err instanceof Error ? err.message : '资产详情加载失败'; } }
-async function lookupAsset(payload: { raw: string; assetCode: string }) {
+function clearScan() { scanSequence++; scanBusy.value = false; scanError.value = ''; scannedClaim.value = null; }
+async function lookupAsset(payload: { assetCode: string }) {
   if (scanBusy.value) return;
-  scanBusy.value = true; scanError.value = '';
-  try { selected.value = await api.getAsset(payload.assetCode); }
-  catch (err) { scanError.value = err instanceof Error ? err.message : '资产查询失败，请重试'; }
-  finally { scanBusy.value = false; }
+  const sequence = ++scanSequence;
+  scanBusy.value = true; scanError.value = ''; scannedClaim.value = null;
+  try {
+    try {
+      const asset = await api.getAsset(payload.assetCode);
+      if (sequence === scanSequence) selected.value = asset;
+    } catch (err) {
+      if (sequence !== scanSequence) return;
+      if (!(err instanceof ApiError && err.status === 404 && employeeOnly.value)) throw err;
+      const claim = await api.previewScannedClaim(payload.assetCode);
+      if (sequence === scanSequence) scannedClaim.value = claim;
+    }
+  } catch (err) {
+    if (sequence === scanSequence) scanError.value = err instanceof Error ? err.message : '资产查询失败，请重试';
+  } finally { if (sequence === scanSequence) scanBusy.value = false; }
 }
 function startFlow(payload: { type: FlowType }) {
   if (!selected.value) return;
@@ -150,7 +167,8 @@ async function confirmImport() {
   finally { importBusy.value = false; }
 }
 function navigate(view: string) {
-  if(view==='requisition'){if(canRequest.value)requisitionOpen.value=true;return;}
+  if(view==='requisition'){if(canRequest.value)openRequisition();return;}
+  clearScan();
   activeView.value = employeeOnly.value && view === 'assets' ? 'my-assets' : view;
   void nextTick(() => window.scrollTo(0, 0));
   const url = new URL(window.location.href); url.pathname = '/'; url.searchParams.delete('flow'); window.history.replaceState(null, '', url);
@@ -180,11 +198,11 @@ onBeforeUnmount(() => { window.removeEventListener(SESSION_EXPIRED_EVENT, resetS
         <div class="dashboard-grid three"><article class="panel"><div class="panel-header"><div><span class="eyebrow">位置统计</span><h2>楼层分布</h2></div></div><div class="simple-list"><div v-for="item in stats.locations.slice(0, 6)" :key="item.name"><span>{{ item.name }}</span><strong>{{ item.count }}</strong></div></div></article><article class="panel"><div class="panel-header"><div><span class="eyebrow">公司统计</span><h2>所属公司</h2></div></div><div class="simple-list"><div v-for="item in stats.companies.slice(0, 6)" :key="item.name"><span class="truncate">{{ item.name }}</span><strong>{{ item.count }}</strong></div></div></article><article class="panel quick-panel"><span class="eyebrow">快捷操作</span><h2>开始管理资产</h2><button class="quick-action" @click="navigate('assets')">查看资产清单 <AppIcon name="chevron" :size="16" /></button><button class="quick-action" @click="navigate('scan')">扫描二维码查询 <AppIcon name="scan" :size="16" /></button><button v-if="canWrite" class="quick-action" :disabled="importBusy" @click="importInput?.click()">批量导入 Excel <AppIcon name="upload" :size="16" /></button></article></div>
       </section>
 
-      <section v-else-if="['assets', 'my-assets'].includes(activeView)" class="content-area workspace-content"><AssetWorkspace :key="activeView" :user="currentUser" :scope="activeView === 'my-assets' || employeeOnly ? 'mine' : ''" :reload="assetsRevision" :import-busy="importBusy" @select="selectAsset" @create="newAsset" @requisition="requisitionOpen=true" @print="printLabels" @flow="startAssetFlow" @import="importInput?.click()" @success="showToast" /></section>
+      <section v-else-if="['assets', 'my-assets'].includes(activeView)" class="content-area workspace-content"><AssetWorkspace :key="activeView" :user="currentUser" :scope="activeView === 'my-assets' || employeeOnly ? 'mine' : ''" :reload="assetsRevision" :import-busy="importBusy" @select="selectAsset" @create="newAsset" @requisition="openRequisition()" @print="printLabels" @flow="startAssetFlow" @import="importInput?.click()" @success="showToast" /></section>
 
-      <section v-else-if="activeView === 'events'" class="content-area"><FlowPanel :user="currentUser" :can-write="canRequest" :draft="flowDraft" :initial-id="flowId" @changed="refresh" @success="showToast" @requisition="requisitionOpen=true" @settings="navigate('settings')" /></section>
+      <section v-else-if="activeView === 'events'" class="content-area"><FlowPanel :user="currentUser" :can-write="canRequest" :draft="flowDraft" :initial-id="flowId" @changed="refresh" @success="showToast" @requisition="openRequisition()" @settings="navigate('settings')" /></section>
 
-      <section v-else-if="activeView === 'scan'" class="content-area scan-view"><QrLookup :busy="scanBusy" :lookup-error="scanError" @lookup="lookupAsset" /></section>
+      <section v-else-if="activeView === 'scan'" class="content-area scan-view"><QrLookup :busy="scanBusy" :lookup-error="scanError" :claim="scannedClaim" @lookup="lookupAsset" @claim="openRequisition" /></section>
       <section v-else-if="activeView === 'inventory'" class="content-area"><InventoryPanel :locations="stats.locations" :can-write="canWrite" @error="(message) => { error = message; }" @success="showToast" /></section>
       <section v-else-if="activeView === 'companies' && canManageUsers" class="content-area"><CompanyPanel @changed="refresh" @directory="navigate('directory')" /></section>
       <section v-else-if="activeView === 'directory' && canManageUsers" class="content-area"><DirectoryPanel @changed="loadUsers(); refresh()" /></section>
@@ -195,7 +213,7 @@ onBeforeUnmount(() => { window.removeEventListener(SESSION_EXPIRED_EVENT, resetS
       <section v-else class="content-area"><div class="panel placeholder-panel"><span class="eyebrow">{{ activeTitle }}</span><h2>这个模块将在下一阶段接入</h2><p>一期核心功能已经包含资产台账、二维码解析、Excel 导入、看板统计和流转记录。</p></div></section>
     </main>
     <nav class="mobile-bottom-nav" aria-label="手机主导航"><button v-for="item in mobileItems" :key="item.key" :class="{active:isMobileTab(item.key), 'mobile-scan-nav':item.key==='scan'}" :aria-current="isMobileTab(item.key)?'page':undefined" @click="navigate(item.key)"><span><AppIcon :name="item.icon" :size="23" /></span><small>{{ item.label }}</small></button></nav>
-    <RequisitionDialog v-if="requisitionOpen && canRequest" @close="requisitionOpen=false" @submitted="requisitionSubmitted" />
+    <RequisitionDialog v-if="requisitionOpen && canRequest" :scanned-asset="requisitionAsset" @close="closeRequisition" @submitted="requisitionSubmitted" @scan="closeRequisition(); navigate('scan')" />
     <LabelPrintDialog v-if="labelCodes.length && canWrite" :codes="labelCodes" :can-edit="canManageUsers" @close="labelCodes=[]" @settings="labelSettings" />
     <AssetFormDialog v-if="assetFormOpen" :asset="editingAsset" @close="assetFormOpen=false; editingAsset=null" @saved="assetSaved" @directory="formDirectory" />
     <AssetDetailDrawer :asset="selected" :preference-key="String(currentUser.id)" :employee-only="employeeOnly" :can-apply="canRequest" :allowed-flows="selected ? allowedAssetFlows([selected], currentUser) : []" :can-write="canWrite" @close="selected = null" @edit="editSelected" @print="selected && printLabels([selected.asset_code])" @event="startFlow" @flow="openFlow"  />

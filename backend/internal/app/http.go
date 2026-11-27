@@ -212,6 +212,8 @@ func (a *App) routes() {
 	m.HandleFunc("GET /api/asset-catalogue/code-preview", a.previewAssetCode)
 	m.HandleFunc("GET /api/assets/options", a.assetOptions)
 	m.HandleFunc("GET /api/assets/{code}", a.getAsset)
+	m.HandleFunc("GET /api/assets/{code}/claim", a.previewScannedClaim)
+	m.HandleFunc("POST /api/assets/{code}/claim", a.createScannedClaim)
 	m.HandleFunc("PATCH /api/assets/{code}", a.updateAsset)
 	m.HandleFunc("POST /api/assets/{code}/qr", a.saveQR)
 	m.HandleFunc("POST /api/assets/{code}/events", func(w http.ResponseWriter, r *http.Request) {

@@ -96,3 +96,7 @@
   .scan-shortcut-setting > span:first-child { flex-shrink: 0; }
   .scan-more-grid { gap: 8px; padding: 12px; }
 }
+.scan-claim-card { overflow-wrap: anywhere; text-align: left; }
+.scan-claim-card button { min-height: 44px; margin-top: 12px; }
+.requisition-scroll > .scan-claim-card { margin: 0 0 16px; }
+.requisition-scroll > .secondary-button { min-height: 44px; margin-bottom: 16px; }

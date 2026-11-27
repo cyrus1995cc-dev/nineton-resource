@@ -70,6 +70,8 @@ func (a *App) approvalFormValues(f, demand Row, items []Row, dedicatedDispatch b
 	}
 	if f["type"] == "派发" {
 		content = append(content, receiptInstruction)
+	} else if f["type"] == "领用" && demand == nil && equipment != "" {
+		content = append(content, "同意后，单据所列设备将登记到接收员工名下。")
 	}
 	if note := str(f["note"]); note != "" && demand == nil {
 		content = append(content, "补充说明："+note)
@@ -101,7 +103,12 @@ func workflowResultMessage(f, demand Row, items []Row, kind, reason string) Row 
 	} else {
 		switch kind {
 		case "completed":
-			message += "已完成，资产台账已更新。"
+			if f["type"] == "领用" {
+				label = "领用已入账"
+				message = "领用已通过，设备已登记到" + str(f["to_assignee"]) + "名下。"
+			} else {
+				message += "已完成，资产台账已更新。"
+			}
 		case "approved":
 			message += "需求已获批准，等待管理员分配设备，尚未登记资产。"
 		case "rejected":

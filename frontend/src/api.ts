@@ -1,4 +1,4 @@
-import type { Asset, AssetListResponse, AssetUpdateInput, AuthUser, ImportResponse, InventoryTask, InventoryTaskDetail, ManagedUser, Stats } from './types';
+import type { Asset, AssetListResponse, AssetUpdateInput, AuthUser, ImportResponse, InventoryTask, InventoryTaskDetail, ManagedUser, ScannedClaimAsset, Stats } from './types';
 import type { Employee, DirectoryStatus, EmployeeMapping, Company, CompanyInput } from './directory';
 import { createApiClient, type DownloadFile } from './apiClient';
 import { ApiError } from './apiClient';
@@ -85,6 +85,8 @@ export const api = {
     return request<AssetListResponse>(`/api/assets?${query}`);
   },
   getAsset: (assetCode: string) => request<Asset>(`/api/assets/${encodeURIComponent(assetCode)}`),
+  previewScannedClaim: (code: string) => request<ScannedClaimAsset>(`/api/assets/${encodeURIComponent(code)}/claim`),
+  createScannedClaim: (code: string, input: {note: string; requestId: string}) => request<FlowDetail>(`/api/assets/${encodeURIComponent(code)}/claim`, {method: 'POST', body: JSON.stringify(input)}),
   updateAsset: (assetCode: string, input: AssetUpdateInput) => request<{ asset: Asset; event: unknown }>(`/api/assets/${encodeURIComponent(assetCode)}`, {
     method: 'PATCH', body: JSON.stringify(input),
   }),

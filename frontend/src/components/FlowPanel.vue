@@ -23,6 +23,23 @@ const recipient = computed(() => employees.value.find(e => e.id === form.toEmplo
 const isDispatch = computed(() => detail.value?.flow.type === '派发');
 function statusLabel(flow: Flow) { return flow.type === '派发' && flow.status === 'pending' ? '待员工确认' : flowStatusLabels[flow.status]; }
 const detail = ref<FlowDetail | null>(null); const approvers = ref<AuthUser[]>([]); const opinion = ref(''); const comment = ref('');
+const isSpecificClaim = computed(() => detail.value?.flow.type === '领用' && !!detail.value.oa && !detail.value.requisition && detail.value.items.length > 0);
+const stateMessage = computed(() => {
+  const f = detail.value?.flow;
+  if (!f) return '';
+  if (f.status === 'pending') {
+    if (isDispatch.value) return `等待 ${f.to_assignee} 在钉钉确认领用，确认前资产保持空闲且被本单占用`;
+    const approver = currentStep.value?.approver_name ?? '指定审批人';
+    return isSpecificClaim.value ? `这台设备已为本单保留，${approver} 在钉钉同意后自动登记到 ${f.to_assignee} 名下` : `等待 ${approver} 审批，资产台账尚未变更`;
+  }
+  if (f.status === 'approved') return '按分类申请已批准，等待管理员分配具体设备';
+  if (f.status === 'completed') {
+    if (isDispatch.value) return '接收员工已确认领用，资产已登记到其名下';
+    if (isSpecificClaim.value) return `钉钉审批已通过，本单所列设备已登记到 ${f.to_assignee} 名下`;
+    return '全部审批已通过，资产台账已更新';
+  }
+  return '流程已结束，资产台账未因本次申请变更';
+});
 const dialog = ref<HTMLDialogElement | null>(null); const creating = ref(false); const draftAssets = ref<Asset[]>([]);
 const assetSearch = ref(''); const candidates = ref<Asset[]>([]); const assetPage = ref(1); const assetTotal = ref(0); const assetLoading = ref(false);
 let listSequence = 0; let assetSequence = 0; let detailSequence = 0;
@@ -116,12 +133,12 @@ onMounted(() => { void loadList(); if (props.initialId) void openFlow(props.init
       <div class="flow-detail-toolbar"><button class="secondary-button" :disabled="busy" @click="closeDetail">← 返回流转记录</button><button class="text-button" :disabled="busy || loading" @click="openFlow(detail.flow.id)">刷新单据</button></div>
       <article class="panel flow-document">
         <header class="flow-document-header"><div><span class="eyebrow">{{ detail.flow.document_no }}</span><h2>{{ detail.flow.applicant_name }}的{{ flowTitles[detail.flow.type] }}</h2><p>{{ detail.flow.applicant_department }} · {{ formatSystemTime(detail.flow.created_at) }}</p></div><span class="flow-status large" :class="detail.flow.status">{{ statusLabel(detail.flow) }}</span></header>
-        <p class="flow-state-message">{{ detail.flow.status === 'pending' ? (isDispatch ? `等待 ${detail.flow.to_assignee} 在钉钉确认领用，确认前资产保持空闲且被本单占用` : `等待 ${currentStep?.approver_name ?? '指定审批人'} 审批，资产台账尚未变更`) : detail.flow.status==='approved'?'需求已批准，等待管理员分配具体设备':detail.flow.status === 'completed' ? (isDispatch ? '接收员工已确认领用，资产已登记到其名下' : '全部审批已通过，资产台账已更新') : '流程已结束，资产台账未因本次申请变更' }}</p>
+        <p class="flow-state-message">{{ stateMessage }}</p>
         <div v-if="detail.oa" class="oa-status"><strong>钉钉原生审批</strong><p>{{detail.oa.state==='queued'?'正在准备发送钉钉审批':detail.oa.state==='active'?'请在钉钉审批中处理，结果约30秒同步':detail.oa.state==='done'?'钉钉结果已同步':detail.oa.state==='creating'?'正在创建审批':detail.oa.state==='uncertain'?'创建结果待核对，请勿重复发起':'钉钉审批发送失败'}}</p><p v-if="detail.oa.last_error" class="scan-error">{{detail.oa.last_error}}</p><form v-if="user.role==='admin' && detail.oa.state==='uncertain'" class="oa-recovery" @submit.prevent="bindOA"><label class="field"><span>核对已创建的钉钉审批实例 ID</span><input v-model="recoveryInstance" maxlength="200" :disabled="busy" required placeholder="从钉钉审批链接中的 procInsId 获取"/></label><button class="secondary-button" :disabled="busy||!recoveryInstance.trim()">核对并关联</button></form><div class="export-actions"><button class="secondary-button" :disabled="busy" @click="syncOA">同步钉钉结果</button><button v-if="user.role==='admin' && detail.oa.state==='failed'" class="secondary-button" :disabled="busy" @click="retryOA">重试发送</button></div></div>
         <div class="flow-document-grid">
           <section class="flow-document-main"><h3>申请信息</h3><dl class="flow-fields"><div><dt>申请人</dt><dd>{{ detail.flow.applicant_name }}</dd></div><div><dt>申请部门</dt><dd>{{ detail.flow.applicant_department }}</dd></div><div v-if="detail.flow.to_assignee"><dt>目标使用人</dt><dd>{{ detail.flow.to_assignee }}</dd></div><div v-if="detail.flow.to_department"><dt>目标部门</dt><dd>{{ detail.flow.to_department }}</dd></div><div v-if="detail.flow.to_location"><dt>目标位置</dt><dd>{{ detail.flow.to_location }}</dd></div><div v-if="detail.flow.note" class="wide"><dt>申请说明</dt><dd class="preserve-lines">{{ detail.flow.note }}</dd></div></dl>
             <template v-if="detail.requisition"><h3>领用需求</h3><dl class="flow-fields"><div><dt>设备类别</dt><dd>{{detail.requisition.category_path}}</dd></div><div><dt>申请数量</dt><dd>{{detail.requisition.quantity}} 件</dd></div><div><dt>需求日期</dt><dd>{{detail.requisition.needed_date}}</dd></div></dl><RequisitionAllocation v-if="user.role==='admin' && detail.steps.some(s=>s.approver_id===user.id) && ['pending','approved'].includes(detail.flow.status)" :key="detail.requisition.version" :detail="detail" @saved="allocationSaved"/></template>
-            <h3>资产列表 <small>{{ detail.items.length }} 件</small></h3><p v-if="detail.requisition && !detail.items.length" class="muted">尚未分配设备，审批和分配完成后才会显示在本人名下。</p><div v-for="item in detail.items" :key="item.id" class="flow-asset-card"><strong>{{ item.asset_name }} <code>{{ item.asset_code }}</code></strong><span>{{ item.category_path || '未分类' }} · {{ item.model || '无型号' }}</span><span>{{ item.expected_status }} · {{ item.expected_location || '未设置位置' }} · {{ item.expected_assignee || '无使用人' }} · {{ item.expected_department || '未设置部门' }}</span></div>
+            <h3>资产列表 <small>{{ detail.items.length }} 件</small></h3><p v-if="detail.requisition && !detail.items.length" class="muted">尚未分配设备，审批和分配完成后才会显示在本人名下。</p><div v-for="item in detail.items" :key="item.id" class="flow-asset-card"><strong>{{ item.asset_name }} <code>{{ item.asset_code }}</code></strong><span>{{ item.category_path || '未分类' }} · {{ item.model || '无型号' }}</span><span v-if="isSpecificClaim && detail.flow.status==='completed'">入账时：在用 · {{ detail.flow.to_assignee }}</span><span v-else>{{ item.expected_status }} · {{ item.expected_location || '未设置位置' }} · {{ item.expected_assignee || '无使用人' }} · {{ item.expected_department || '未设置部门' }}</span></div>
             <h3>处理记录</h3><div v-for="entry in detail.logs" :key="entry.id" class="timeline-item"><span class="timeline-dot"></span><div><strong>{{ entry.actor_name }} · {{ logLabels[entry.action] }}</strong><span>{{ formatSystemTime(entry.created_at) }}</span><small class="preserve-lines" v-if="entry.note">{{ entry.note }}</small></div></div>
           </section>
           <aside class="flow-document-side"><h3>{{ isDispatch ? '员工确认进度' : '审批进度' }}</h3><div class="flow-step submitted"><span class="flow-step-number">始</span><div><strong>{{ detail.flow.applicant_name }}</strong><span>发起申请</span><small>{{ formatSystemTime(detail.flow.created_at) }}</small></div></div><div v-for="step in detail.steps" :key="step.id" class="flow-step" :class="step.status"><span class="flow-step-number">{{ step.sequence }}</span><div><strong>{{ step.approver_name }}</strong><span>{{ isDispatch && step.status === 'pending' ? '待本人确认领用' : isDispatch && step.status === 'approved' ? '已确认领用' : stepLabels[step.status] }}</span><small v-if="step.acted_at">{{ formatSystemTime(step.acted_at) }}</small><small v-if="step.comment" class="preserve-lines">{{ step.comment }}</small></div></div><div v-if="detail.flow.completed_at" class="flow-step"><span class="flow-step-number">终</span><div><strong>{{ flowStatusLabels[detail.flow.status] }}</strong><small>{{ formatSystemTime(detail.flow.completed_at) }}</small></div></div></aside>

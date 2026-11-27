@@ -33,6 +33,7 @@ export type Asset = {
   custom_values?: Record<string, string | number | null>;
 };
 
+export type ScannedClaimAsset = Pick<Asset, 'asset_code' | 'name' | 'model'>;
 export type AuthUser = { id: number; username: string; display_name: string; role: 'admin' | 'asset_manager' | 'viewer' | 'employee' | 'approver' | 'guest'; employee_id?: number | null; department?: string };
 export type ManagedUser = AuthUser & { active: boolean; created_at: string; sso_bound?: boolean; sso_identity?: { issuer: string; subject: string } };
 
